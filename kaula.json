@@ -1,0 +1,6 @@
+{
+  "name": "kaula-game-2048",
+  "version": "1.0.0",
+  "description": "2048：纯 Kaula 终端 TUI 小游戏（kaulac arcade）",
+  "target_language": "c"
+}

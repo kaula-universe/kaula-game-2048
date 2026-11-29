@@ -1,0 +1,313 @@
+# 2048 —— 纯 Kaula 终端 TUI
+import std.io
+import std.time
+import std.random
+import std.system
+import std.fs
+import std.string
+
+fn load_state(path: String, vals: [32]i64) i64 {
+    bool exists = std.fs.fs_exists(path)
+    if (!exists) {
+        return 0
+    }
+    u64 size = std.fs.fs_file_size(path)
+    if (size == 0) {
+        return 0
+    }
+    char* data = std.fs.fs_read_file(path, &size)
+    if (data == null) {
+        return 0
+    }
+    String text = std.string.create(data)
+    i64 n = as<i64>(std.string.length(text))
+    i64 count = 0
+    i64 num = 0
+    bool inNum = false
+    i64 i = 0
+    while (i < n && count < 32) {
+        char c = std.string.char_at(text, as<u64>(i))
+        i64 d = as<i64>(c)
+        if (d >= 48 && d <= 57) {
+            num = num * 10 + (d - 48)
+            inNum = true
+        } else {
+            if (inNum) {
+                vals[count] = num
+                count = count + 1
+                num = 0
+                inNum = false
+            }
+        }
+        i = i + 1
+    }
+    if (inNum && count < 32) {
+        vals[count] = num
+        count = count + 1
+    }
+    return count
+}
+
+fn save_state(path: String, best: i64, score: i64, b: [16]i32) bool {
+    String text = std.string.concat(std.string.create_from_int(best), std.string.create("\n"))
+    text = std.string.concat(text, std.string.create_from_int(score))
+    text = std.string.concat(text, std.string.create("\n"))
+    for i in range(16) {
+        text = std.string.concat(text, std.string.create_from_int(as<i64>(b[i])))
+        text = std.string.concat_char(text, ' ')
+    }
+    text = std.string.concat_char(text, '\n')
+    bool ok = std.fs.fs_write_file(path, text, std.string.length(text))
+    return ok
+}
+
+fn write_stats(path: String, score: i64, best: i64, status: String) bool {
+    String a = std.string.concat(std.string.create("score="), std.string.create_from_int(score))
+    String b = std.string.concat(std.string.create("\nbest="), std.string.create_from_int(best))
+    String c = std.string.concat(std.string.create("\nstatus="), status)
+    String text = std.string.concat(std.string.concat(a, b), std.string.concat(c, std.string.create("\n")))
+    bool ok = std.fs.fs_write_file(path, text, std.string.length(text))
+    return ok
+}
+
+fn main() {
+    String stop = std.string.create(std.system.system_get_env("KAULA_ARCADE_STOP"))
+    String save = std.string.create(std.system.system_get_env("KAULA_ARCADE_SAVE"))
+    String stats = std.string.create(std.system.system_get_env("KAULA_ARCADE_STATS"))
+
+    std.random.random_seed_from_time()
+
+    i32 b[16] = [0]
+    i64 score = 0
+    i64 best = 0
+    i64 loaded = 0
+    i64 vals[32] = [0]
+    loaded = load_state(save, vals)
+    if (loaded >= 18) {
+        best = vals[0]
+        score = vals[1]
+        for i in range(16) {
+            b[i] = as<i32>(vals[2 + i])
+        }
+    } else {
+        i64 first = as<i64>(std.random.random_range_i64(0, 16))
+        b[first] = 2
+    }
+    # 保证开局至少两个数字
+    i64 count = 0
+    for i in range(16) {
+        if (b[i] != 0) {
+            count = count + 1
+        }
+    }
+    if (count < 2) {
+        i64 guard = 0
+        while (guard < 200) {
+            guard = guard + 1
+            i64 p = as<i64>(std.random.random_range_i64(0, 16))
+            if (b[p] == 0) {
+                b[p] = 2
+                break
+            }
+        }
+    }
+
+    bool alive = true
+    bool won = false
+    String status = std.string.create("ok")
+
+    std.io.print("\x1b[?1049h\x1b[?25l\x1b[2J")
+
+    while (true) {
+        bool stopNow = std.fs.fs_exists(stop)
+        if (stopNow) {
+            break
+        }
+        i32 k = std.io.read_key()
+        if (k == 113) {
+            status = std.string.create("quit")
+            break
+        }
+        if (k == 114) {
+            for i in range(16) {
+                b[i] = 0
+            }
+            score = 0
+            alive = true
+            won = false
+            status = std.string.create("ok")
+            i64 p1 = as<i64>(std.random.random_range_i64(0, 16))
+            b[p1] = 2
+            i64 p2 = as<i64>(std.random.random_range_i64(0, 16))
+            if (p2 == p1) {
+                p2 = (p1 + 1) % 16
+            }
+            b[p2] = 2
+        }
+
+        i32 nd = -1
+        if (k == 97 || k == 104) {
+            nd = 0
+        } else if (k == 100 || k == 108) {
+            nd = 1
+        } else if (k == 119 || k == 107) {
+            nd = 2
+        } else if (k == 115 || k == 106) {
+            nd = 3
+        }
+
+        if (alive && nd >= 0) {
+            bool moved = false
+            i64 gained = 0
+            for l in range(4) {
+                i32 vals2[4] = [0]
+                for jG in range(4) {
+                    i64 idxG = 0
+                    if (nd == 0) {
+                        idxG = l * 4 + jG
+                    } else if (nd == 1) {
+                        idxG = l * 4 + (3 - jG)
+                    } else if (nd == 2) {
+                        idxG = jG * 4 + l
+                    } else {
+                        idxG = (3 - jG) * 4 + l
+                    }
+                    vals2[jG] = b[idxG]
+                }
+                i32 comp[4] = [0]
+                i64 cn = 0
+                for jC in range(4) {
+                    if (vals2[jC] != 0) {
+                        comp[cn] = vals2[jC]
+                        cn = cn + 1
+                    }
+                }
+                i32 merged[4] = [0]
+                i64 mn = 0
+                i64 jM = 0
+                while (jM < cn) {
+                    if (jM + 1 < cn && comp[jM] == comp[jM + 1]) {
+                        i64 nvM = as<i64>(comp[jM]) * 2
+                        merged[mn] = as<i32>(nvM)
+                        mn = mn + 1
+                        gained = gained + nvM
+                        jM = jM + 2
+                    } else {
+                        merged[mn] = comp[jM]
+                        mn = mn + 1
+                        jM = jM + 1
+                    }
+                }
+                for jW in range(4) {
+                    i64 idxW = 0
+                    if (nd == 0) {
+                        idxW = l * 4 + jW
+                    } else if (nd == 1) {
+                        idxW = l * 4 + (3 - jW)
+                    } else if (nd == 2) {
+                        idxW = jW * 4 + l
+                    } else {
+                        idxW = (3 - jW) * 4 + l
+                    }
+                    i32 nvW = 0
+                    if (jW < mn) {
+                        nvW = merged[jW]
+                    }
+                    if (b[idxW] != nvW) {
+                        moved = true
+                    }
+                    b[idxW] = nvW
+                }
+            }
+            if (moved) {
+                score = score + gained
+                if (score > best) {
+                    best = score
+                }
+                # 生成新数字：90% 概率 2，10% 概率 4
+                i64 guardSpawn = 0
+                while (guardSpawn < 500) {
+                    guardSpawn = guardSpawn + 1
+                    i64 pSpawn = as<i64>(std.random.random_range_i64(0, 16))
+                    if (b[pSpawn] == 0) {
+                        if (std.random.random_range_i64(0, 10) == 0) {
+                            b[pSpawn] = 4
+                        } else {
+                            b[pSpawn] = 2
+                        }
+                        break
+                    }
+                }
+                # 胜负判定
+                bool hasEmpty = false
+                bool canMerge = false
+                for i in range(16) {
+                    if (b[i] == 0) {
+                        hasEmpty = true
+                    }
+                    if (b[i] >= 2048) {
+                        won = true
+                    }
+                }
+                for rCheck in range(4) {
+                    for cCheck in range(4) {
+                        i64 idxCheck = rCheck * 4 + cCheck
+                        if (cCheck < 3 && b[idxCheck] == b[idxCheck + 1]) {
+                            canMerge = true
+                        }
+                        if (rCheck < 3 && b[idxCheck] == b[idxCheck + 4]) {
+                            canMerge = true
+                        }
+                    }
+                }
+                if (!hasEmpty && !canMerge) {
+                    alive = false
+                    status = std.string.create("gameover")
+                }
+            }
+        }
+
+        String hud = std.string.concat(std.string.create("\x1b[H  2048   score="), std.string.create_from_int(score))
+        hud = std.string.concat(hud, std.string.create("  best="))
+        hud = std.string.concat(hud, std.string.create_from_int(best))
+        hud = std.string.concat(hud, std.string.create("   WASD/hjkl  R restart  Q quit"))
+        std.io.println(hud)
+        std.io.println("  +------+------+------+------+")
+        for rRow in range(4) {
+            String row = std.string.create("  |")
+            for cCol in range(4) {
+                i64 idxCell = rRow * 4 + cCol
+                String cellText = std.string.create_from_int(as<i64>(b[idxCell]))
+                if (b[idxCell] == 0) {
+                    cellText = std.string.create(".")
+                }
+                i64 padCell = 6 - as<i64>(std.string.length(cellText))
+                String padded = std.string.create("")
+                while (padCell > 0) {
+                    padded = std.string.concat_char(padded, ' ')
+                    padCell = padCell - 1
+                }
+                padded = std.string.concat(padded, cellText)
+                row = std.string.concat(row, padded)
+                row = std.string.concat_char(row, '|')
+            }
+            std.io.println(row)
+            std.io.println("  +------+------+------+------+")
+        }
+        if (!alive) {
+            std.io.println("        GAME OVER - R restart, Q quit")
+        } else if (won) {
+            std.io.println("        2048! 继续挑战更高分（R 重开）")
+        } else {
+            std.io.println("")
+        }
+        std.time.time_sleep(20)
+    }
+
+    bool s1 = save_state(save, best, score, b)
+    bool s2 = write_stats(stats, score, best, status)
+    std.io.print("\x1b[?1049l\x1b[?25h")
+    if (!s1 || !s2) {
+        std.io.println("[2048] 存档写入失败")
+    }
+}

@@ -1,0 +1,13 @@
+{
+  "kind": "kaula-game",
+  "schema": 1,
+  "name": "2048",
+  "title": "2048",
+  "version": "1.0.0",
+  "entry": "game2048.kl",
+  "engine": "kaula",
+  "author": "kaula-universe",
+  "description": "滑动合并数字方块，冲 2048",
+  "controls": "WASD/hjkl 滑动，R 重开，Q 退出",
+  "min_compiler": "1.1.0"
+}
