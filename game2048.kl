@@ -1,4 +1,8 @@
-# 2048 —— 纯 Kaula 终端 TUI
+# 2048 —— 纯 Kaula 终端 TUI（现代语法版）
+#
+# 语法要点：class（棋盘数组字段/方法互调）、interface 多态、enum + match
+# （match 表达式求索引）、lambda（捕获 stop / 生成方块文本）、
+# 字符串方法链、auto 推导。
 import std.io
 import std.time
 import std.random
@@ -6,7 +10,18 @@ import std.system
 import std.fs
 import std.string
 
-fn load_state(path: String, vals: [32]i64) i64 {
+const SIZE = 4
+const CELLS = 16
+
+enum Move { Left, Right, Up, Down }
+enum Phase { Playing, Won, Over }
+
+interface Scorer {
+    fn score() i64
+    fn bestScore() i64
+}
+
+fn loadState(path: String, vals: [32]i64) i64 {
     bool exists = std.fs.fs_exists(path)
     if (!exists) {
         return 0
@@ -20,26 +35,25 @@ fn load_state(path: String, vals: [32]i64) i64 {
         return 0
     }
     String text = std.string.create(data)
-    i64 n = as<i64>(std.string.length(text))
+    i64 n = as<i64>(text.length())
     i64 count = 0
     i64 num = 0
     bool inNum = false
-    i64 i = 0
-    while (i < n && count < 32) {
+    for i in range(n) {
         char c = std.string.char_at(text, as<u64>(i))
         i64 d = as<i64>(c)
         if (d >= 48 && d <= 57) {
             num = num * 10 + (d - 48)
             inNum = true
-        } else {
-            if (inNum) {
-                vals[count] = num
-                count = count + 1
-                num = 0
-                inNum = false
-            }
+        } else if (inNum) {
+            vals[count] = num
+            count = count + 1
+            num = 0
+            inNum = false
         }
-        i = i + 1
+        if (count >= 32) {
+            break
+        }
     }
     if (inNum && count < 32) {
         vals[count] = num
@@ -48,78 +62,276 @@ fn load_state(path: String, vals: [32]i64) i64 {
     return count
 }
 
-fn save_state(path: String, best: i64, score: i64, b: [16]i32) bool {
-    String text = std.string.concat(std.string.create_from_int(best), std.string.create("\n"))
-    text = std.string.concat(text, std.string.create_from_int(score))
-    text = std.string.concat(text, std.string.create("\n"))
-    for i in range(16) {
-        text = std.string.concat(text, std.string.create_from_int(as<i64>(b[i])))
-        text = std.string.concat_char(text, ' ')
-    }
-    text = std.string.concat_char(text, '\n')
-    bool ok = std.fs.fs_write_file(path, text, std.string.length(text))
+fn writeStats(path: String, s: Scorer, status: String) bool {
+    String a = std.string.concat(std.string.create("score="), std.string.create_from_int(s.score()))
+    String b = std.string.concat(std.string.create("\nbest="), std.string.create_from_int(s.bestScore()))
+    String c = std.string.concat(std.string.create("\nstatus="), status)
+    String text = std.string.concat(std.string.concat(a, b), std.string.concat(c, std.string.create("\n")))
+    bool ok = std.fs.fs_write_file(path, text, text.length())
     return ok
 }
 
-fn write_stats(path: String, score: i64, best: i64, status: String) bool {
-    String a = std.string.concat(std.string.create("score="), std.string.create_from_int(score))
-    String b = std.string.concat(std.string.create("\nbest="), std.string.create_from_int(best))
-    String c = std.string.concat(std.string.create("\nstatus="), status)
-    String text = std.string.concat(std.string.concat(a, b), std.string.concat(c, std.string.create("\n")))
-    bool ok = std.fs.fs_write_file(path, text, std.string.length(text))
-    return ok
+class Game2048 implements Scorer {
+    cells: [16]i32
+    pts: i64
+    best: i64
+    phase: Phase
+    savePath: String
+    statsPath: String
+    title: String
+
+    constructor(String save, String stats) {
+        self.savePath = save
+        self.statsPath = stats
+        String raw = std.string.create("  2048  ")
+        String trimmed = raw.trim()
+        String upper = trimmed.to_upper()
+        self.title = upper
+        self.pts = 0
+        self.best = 0
+        self.phase = Phase.Playing
+        for i in range(CELLS) {
+            self.cells[i] = 0
+        }
+        i64 vals[32] = [0]
+        i64 loaded = loadState(save, vals)
+        if (loaded >= 18) {
+            self.best = vals[0]
+            self.pts = vals[1]
+            for i in range(CELLS) {
+                self.cells[i] = as<i32>(vals[2 + i])
+            }
+            self.ensurePlayable()
+        } else {
+            self.reset()
+        }
+    }
+
+    fn score() i64 {
+        return self.pts
+    }
+
+    fn bestScore() i64 {
+        return self.best
+    }
+
+    fn ensurePlayable() {
+        i64 count = 0
+        for i in range(CELLS) {
+            if (self.cells[i] != 0) {
+                count = count + 1
+            }
+        }
+        if (count < 2) {
+            self.addTile()
+            self.addTile()
+        }
+    }
+
+    fn reset() {
+        for i in range(CELLS) {
+            self.cells[i] = 0
+        }
+        self.pts = 0
+        self.phase = Phase.Playing
+        self.addTile()
+        self.addTile()
+    }
+
+    fn addTile() {
+        auto rnd = fn(i64 n) i64 { return std.random.random_range_i64(0, n) }
+        i64 guard = 0
+        while (guard < 500) {
+            guard = guard + 1
+            i64 p = as<i64>(rnd(CELLS))
+            if (self.cells[p] == 0) {
+                if (rnd(10) == 0) {
+                    self.cells[p] = 4
+                } else {
+                    self.cells[p] = 2
+                }
+                return
+            }
+        }
+    }
+
+    fn lineIdx(Move m, i64 line, i64 pos) i64 {
+        i64 out = 0
+        match m {
+            Left => { out = line * SIZE + pos },
+            Right => { out = line * SIZE + (SIZE - 1 - pos) },
+            Up => { out = pos * SIZE + line },
+            Down => { out = (SIZE - 1 - pos) * SIZE + line },
+            _ => { out = 0 }
+        }
+        return out
+    }
+
+    fn slide(Move m) {
+        bool moved = false
+        i64 gained = 0
+        for line in range(SIZE) {
+            i32 vals[4] = [0]
+            for pos in range(SIZE) {
+                vals[pos] = self.cells[self.lineIdx(m, line, pos)]
+            }
+            i32 comp[4] = [0]
+            i64 cn = 0
+            for pos in range(SIZE) {
+                if (vals[pos] != 0) {
+                    comp[cn] = vals[pos]
+                    cn = cn + 1
+                }
+            }
+            i32 merged[4] = [0]
+            i64 mn = 0
+            i64 mp = 0
+            while (mp < cn) {
+                if (mp + 1 < cn && comp[mp] == comp[mp + 1]) {
+                    i64 nv = as<i64>(comp[mp]) * 2
+                    merged[mn] = as<i32>(nv)
+                    mn = mn + 1
+                    gained = gained + nv
+                    mp = mp + 2
+                } else {
+                    merged[mn] = comp[mp]
+                    mn = mn + 1
+                    mp = mp + 1
+                }
+            }
+            for pos in range(SIZE) {
+                i64 idx = self.lineIdx(m, line, pos)
+                i32 nv2 = 0
+                if (pos < mn) {
+                    nv2 = merged[pos]
+                }
+                if (self.cells[idx] != nv2) {
+                    moved = true
+                }
+                self.cells[idx] = nv2
+            }
+        }
+        if (moved) {
+            self.pts = self.pts + gained
+            if (self.pts > self.best) {
+                self.best = self.pts
+            }
+            self.addTile()
+            self.checkState()
+        }
+    }
+
+    fn checkState() {
+        bool hasEmpty = false
+        bool canMerge = false
+        for i in range(CELLS) {
+            if (self.cells[i] == 0) {
+                hasEmpty = true
+            }
+            if (self.cells[i] >= 2048) {
+                self.phase = Phase.Won
+            }
+        }
+        for r in range(SIZE) {
+            for c in range(SIZE) {
+                i64 idx = r * SIZE + c
+                if (c < SIZE - 1 && self.cells[idx] == self.cells[idx + 1]) {
+                    canMerge = true
+                }
+                if (r < SIZE - 1 && self.cells[idx] == self.cells[idx + SIZE]) {
+                    canMerge = true
+                }
+            }
+        }
+        if (!hasEmpty && !canMerge) {
+            self.phase = Phase.Over
+        }
+    }
+
+    fn statusText() String {
+        String out = ""
+        match self.phase {
+            Playing => { out = std.string.create("ok") },
+            Won => { out = std.string.create("won") },
+            Over => { out = std.string.create("gameover") },
+            _ => { out = std.string.create("ok") }
+        }
+        return out
+    }
+
+    fn draw() {
+        auto textOf = fn(i64 v) String {
+            if (v == 0) {
+                return std.string.create(".")
+            }
+            return std.string.create_from_int(v)
+        }
+        String scoreText = std.string.create_from_int(self.pts)
+        String bestText = std.string.create_from_int(self.best)
+        String hud = std.string.concat(std.string.create("\x1b[H  "), self.title)
+        hud = std.string.concat(hud, std.string.create("   score="))
+        hud = std.string.concat(hud, scoreText)
+        hud = std.string.concat(hud, std.string.create("  best="))
+        hud = std.string.concat(hud, bestText)
+        hud = std.string.concat(hud, std.string.create("   WASD/hjkl  R restart  Q quit"))
+        std.io.println(hud)
+        std.io.println("  +------+------+------+------+")
+        for r in range(SIZE) {
+            String row = std.string.create("  |")
+            for c in range(SIZE) {
+                String cell = textOf(as<i64>(self.cells[r * SIZE + c]))
+                i64 pad = 6 - as<i64>(cell.length())
+                String padded = std.string.create("")
+                while (pad > 0) {
+                    padded = std.string.concat_char(padded, ' ')
+                    pad = pad - 1
+                }
+                row = std.string.concat(row, padded)
+                row = std.string.concat(row, cell)
+                row = std.string.concat_char(row, '|')
+            }
+            std.io.println(row)
+            std.io.println("  +------+------+------+------+")
+        }
+        if (self.phase == Phase.Over) {
+            std.io.println("        GAME OVER - R restart, Q quit")
+        } else if (self.phase == Phase.Won) {
+            std.io.println("        2048! keep going (R restart)")
+        } else {
+            std.io.println("")
+        }
+    }
+
+    fn save() bool {
+        String text = std.string.concat(std.string.create_from_int(self.best), std.string.create("\n"))
+        text = std.string.concat(text, std.string.create_from_int(self.pts))
+        text = std.string.concat(text, std.string.create("\n"))
+        for i in range(CELLS) {
+            text = std.string.concat(text, std.string.create_from_int(as<i64>(self.cells[i])))
+            text = std.string.concat_char(text, ' ')
+        }
+        text = std.string.concat_char(text, '\n')
+        bool ok = std.fs.fs_write_file(self.savePath, text, text.length())
+        return ok
+    }
 }
 
 fn main() {
     String stop = std.string.create(std.system.system_get_env("KAULA_ARCADE_STOP"))
     String save = std.string.create(std.system.system_get_env("KAULA_ARCADE_SAVE"))
     String stats = std.string.create(std.system.system_get_env("KAULA_ARCADE_STATS"))
-
     std.random.random_seed_from_time()
 
-    i32 b[16] = [0]
-    i64 score = 0
-    i64 best = 0
-    i64 loaded = 0
-    i64 vals[32] = [0]
-    loaded = load_state(save, vals)
-    if (loaded >= 18) {
-        best = vals[0]
-        score = vals[1]
-        for i in range(16) {
-            b[i] = as<i32>(vals[2 + i])
-        }
-    } else {
-        i64 first = as<i64>(std.random.random_range_i64(0, 16))
-        b[first] = 2
+    Game2048 g = Game2048(save, stats)
+    auto shouldStop = fn() bool {
+        bool gone = std.fs.fs_exists(stop)
+        return gone
     }
-    # 保证开局至少两个数字
-    i64 count = 0
-    for i in range(16) {
-        if (b[i] != 0) {
-            count = count + 1
-        }
-    }
-    if (count < 2) {
-        i64 guard = 0
-        while (guard < 200) {
-            guard = guard + 1
-            i64 p = as<i64>(std.random.random_range_i64(0, 16))
-            if (b[p] == 0) {
-                b[p] = 2
-                break
-            }
-        }
-    }
-
-    bool alive = true
-    bool won = false
     String status = std.string.create("ok")
 
     std.io.print("\x1b[?1049h\x1b[?25l\x1b[2J")
-
     while (true) {
-        bool stopNow = std.fs.fs_exists(stop)
+        bool stopNow = shouldStop()
         if (stopNow) {
             break
         }
@@ -128,184 +340,24 @@ fn main() {
             status = std.string.create("quit")
             break
         }
-        if (k == 114) {
-            for i in range(16) {
-                b[i] = 0
-            }
-            score = 0
-            alive = true
-            won = false
-            status = std.string.create("ok")
-            i64 p1 = as<i64>(std.random.random_range_i64(0, 16))
-            b[p1] = 2
-            i64 p2 = as<i64>(std.random.random_range_i64(0, 16))
-            if (p2 == p1) {
-                p2 = (p1 + 1) % 16
-            }
-            b[p2] = 2
+        match k {
+            97 => { g.slide(Move.Left) },
+            104 => { g.slide(Move.Left) },
+            100 => { g.slide(Move.Right) },
+            108 => { g.slide(Move.Right) },
+            119 => { g.slide(Move.Up) },
+            107 => { g.slide(Move.Up) },
+            115 => { g.slide(Move.Down) },
+            106 => { g.slide(Move.Down) },
+            114 => { g.reset() },
+            _ => { }
         }
-
-        i32 nd = -1
-        if (k == 97 || k == 104) {
-            nd = 0
-        } else if (k == 100 || k == 108) {
-            nd = 1
-        } else if (k == 119 || k == 107) {
-            nd = 2
-        } else if (k == 115 || k == 106) {
-            nd = 3
-        }
-
-        if (alive && nd >= 0) {
-            bool moved = false
-            i64 gained = 0
-            for l in range(4) {
-                i32 vals2[4] = [0]
-                for jG in range(4) {
-                    i64 idxG = 0
-                    if (nd == 0) {
-                        idxG = l * 4 + jG
-                    } else if (nd == 1) {
-                        idxG = l * 4 + (3 - jG)
-                    } else if (nd == 2) {
-                        idxG = jG * 4 + l
-                    } else {
-                        idxG = (3 - jG) * 4 + l
-                    }
-                    vals2[jG] = b[idxG]
-                }
-                i32 comp[4] = [0]
-                i64 cn = 0
-                for jC in range(4) {
-                    if (vals2[jC] != 0) {
-                        comp[cn] = vals2[jC]
-                        cn = cn + 1
-                    }
-                }
-                i32 merged[4] = [0]
-                i64 mn = 0
-                i64 jM = 0
-                while (jM < cn) {
-                    if (jM + 1 < cn && comp[jM] == comp[jM + 1]) {
-                        i64 nvM = as<i64>(comp[jM]) * 2
-                        merged[mn] = as<i32>(nvM)
-                        mn = mn + 1
-                        gained = gained + nvM
-                        jM = jM + 2
-                    } else {
-                        merged[mn] = comp[jM]
-                        mn = mn + 1
-                        jM = jM + 1
-                    }
-                }
-                for jW in range(4) {
-                    i64 idxW = 0
-                    if (nd == 0) {
-                        idxW = l * 4 + jW
-                    } else if (nd == 1) {
-                        idxW = l * 4 + (3 - jW)
-                    } else if (nd == 2) {
-                        idxW = jW * 4 + l
-                    } else {
-                        idxW = (3 - jW) * 4 + l
-                    }
-                    i32 nvW = 0
-                    if (jW < mn) {
-                        nvW = merged[jW]
-                    }
-                    if (b[idxW] != nvW) {
-                        moved = true
-                    }
-                    b[idxW] = nvW
-                }
-            }
-            if (moved) {
-                score = score + gained
-                if (score > best) {
-                    best = score
-                }
-                # 生成新数字：90% 概率 2，10% 概率 4
-                i64 guardSpawn = 0
-                while (guardSpawn < 500) {
-                    guardSpawn = guardSpawn + 1
-                    i64 pSpawn = as<i64>(std.random.random_range_i64(0, 16))
-                    if (b[pSpawn] == 0) {
-                        if (std.random.random_range_i64(0, 10) == 0) {
-                            b[pSpawn] = 4
-                        } else {
-                            b[pSpawn] = 2
-                        }
-                        break
-                    }
-                }
-                # 胜负判定
-                bool hasEmpty = false
-                bool canMerge = false
-                for i in range(16) {
-                    if (b[i] == 0) {
-                        hasEmpty = true
-                    }
-                    if (b[i] >= 2048) {
-                        won = true
-                    }
-                }
-                for rCheck in range(4) {
-                    for cCheck in range(4) {
-                        i64 idxCheck = rCheck * 4 + cCheck
-                        if (cCheck < 3 && b[idxCheck] == b[idxCheck + 1]) {
-                            canMerge = true
-                        }
-                        if (rCheck < 3 && b[idxCheck] == b[idxCheck + 4]) {
-                            canMerge = true
-                        }
-                    }
-                }
-                if (!hasEmpty && !canMerge) {
-                    alive = false
-                    status = std.string.create("gameover")
-                }
-            }
-        }
-
-        String hud = std.string.concat(std.string.create("\x1b[H  2048   score="), std.string.create_from_int(score))
-        hud = std.string.concat(hud, std.string.create("  best="))
-        hud = std.string.concat(hud, std.string.create_from_int(best))
-        hud = std.string.concat(hud, std.string.create("   WASD/hjkl  R restart  Q quit"))
-        std.io.println(hud)
-        std.io.println("  +------+------+------+------+")
-        for rRow in range(4) {
-            String row = std.string.create("  |")
-            for cCol in range(4) {
-                i64 idxCell = rRow * 4 + cCol
-                String cellText = std.string.create_from_int(as<i64>(b[idxCell]))
-                if (b[idxCell] == 0) {
-                    cellText = std.string.create(".")
-                }
-                i64 padCell = 6 - as<i64>(std.string.length(cellText))
-                String padded = std.string.create("")
-                while (padCell > 0) {
-                    padded = std.string.concat_char(padded, ' ')
-                    padCell = padCell - 1
-                }
-                padded = std.string.concat(padded, cellText)
-                row = std.string.concat(row, padded)
-                row = std.string.concat_char(row, '|')
-            }
-            std.io.println(row)
-            std.io.println("  +------+------+------+------+")
-        }
-        if (!alive) {
-            std.io.println("        GAME OVER - R restart, Q quit")
-        } else if (won) {
-            std.io.println("        2048! 继续挑战更高分（R 重开）")
-        } else {
-            std.io.println("")
-        }
+        g.draw()
         std.time.time_sleep(20)
     }
 
-    bool s1 = save_state(save, best, score, b)
-    bool s2 = write_stats(stats, score, best, status)
+    bool s1 = g.save()
+    bool s2 = writeStats(stats, g, status)
     std.io.print("\x1b[?1049l\x1b[?25h")
     if (!s1 || !s2) {
         std.io.println("[2048] 存档写入失败")

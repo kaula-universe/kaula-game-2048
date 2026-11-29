@@ -35,6 +35,15 @@ kaulac arcade play 2048              # 立即开玩
 
 操作：`WASD` / `hjkl` 滑动，`R` 重开，`Q` 退出。合成 2048 后可继续冲更高分。
 
+## 实现（现代 Kaula 语法，v1.1.0）
+
+- `class Game2048` 封装 4×4 定长数组棋盘、分数与渲染；
+- `interface Scorer` 统一计分接口；
+- `enum Move/Phase` + `match`（class 方法内匹配状态、按键分派）；
+- lambda：捕获停止文件路径、生成方块显示文本；
+- 字符串方法链：`raw.trim().to_upper()`；
+- 棋盘滑动按方向计算索引，存档格式与 v1.0 兼容。
+
 ## 存档与统计
 
 - 进度：`~/.kaula/arcade/saves/2048.save`（最高分、当前分、4×4 棋盘，**下次启动自动续玩**）
